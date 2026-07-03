@@ -673,6 +673,21 @@ function ensureReaderStyle(doc) {
   line-height: 1;
   cursor: pointer;
 }
+.pfr-mode-toggle {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid #c8cbd1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #202124;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pfr-mode-toggle[aria-pressed="true"] {
+  background: #202124;
+  border-color: #202124;
+  color: #ffec99;
+}
 .pfr-layout {
   flex: 1 1 auto;
   min-height: 0;
@@ -715,6 +730,7 @@ function ensureReaderStyle(doc) {
 .pfr-body-card:focus,
 .pfr-pre-card:focus,
 .pfr-show-jikkyou:focus,
+.pfr-mode-toggle:focus,
 .pfr-close:focus {
   outline: 2px solid #0f766e;
   outline-offset: 2px;
@@ -803,6 +819,28 @@ a.pfr-time:hover {
   border: 1px solid #e2e2e6;
   border-radius: 6px;
   background: #ffffff;
+}
+.pfr-jikkyou-row {
+  display: block;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+a.pfr-jikkyou-row {
+  cursor: pointer;
+}
+a.pfr-jikkyou-row:hover {
+  background: #eef0f2;
+}
+.pfr-hashtag {
+  color: #a9afb8;
 }
 .pfr-empty,
 .pfr-loading,
@@ -925,6 +963,49 @@ function createJikkyouCard(doc, post) {
   return card;
 }
 
+function plainJikkyouRowText(post) {
+  return (post.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, " ");
+}
+
+// 一覧モードでハッシュタグを淡色化するための判定。#/＃ に続くタグ構成文字
+// (英数字・アンダースコア・全角英数・ひらがな・カタカナ・長音符・漢字・繰り返し記号) の並び。
+// 空白や句読点・記号で終端する。表示色のみに影響する装飾なので厳密性より安全側でよい。
+var HASHTAG_RE =
+  /[#＃][0-9A-Za-z_０-９Ａ-Ｚａ-ｚぁ-ゖァ-ヺー々一-鿿]+/g;
+
+// 一覧行のテキストを、ハッシュタグ部分だけ span.pfr-hashtag で包みつつ挿入する。
+// span 以外の要素は作らず、中身は必ず textContent/createTextNode で入れる。
+function appendJikkyouRowText(row, text) {
+  var doc = row.ownerDocument;
+  HASHTAG_RE.lastIndex = 0;
+  var lastIndex = 0;
+  var match;
+  while ((match = HASHTAG_RE.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      row.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    var tag = createEl(doc, "span", "pfr-hashtag");
+    tag.textContent = match[0];
+    row.appendChild(tag);
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < text.length) {
+    row.appendChild(doc.createTextNode(text.slice(lastIndex)));
+  }
+}
+
+function createJikkyouRow(doc, post) {
+  var safe = safeHref(post.url);
+  var row = createEl(doc, safe ? "a" : "div", "pfr-jikkyou-row");
+  if (safe) {
+    row.href = safe;
+    row.target = "_blank";
+    row.rel = "noopener noreferrer";
+  }
+  appendJikkyouRowText(row, plainJikkyouRowText(post));
+  return row;
+}
+
 function createBodyCard(doc, section, onSelect) {
   var post = section.body;
   var card = createEl(doc, "article", "pfr-body-card");
@@ -981,13 +1062,17 @@ export function buildReaderOverlay(classified = null, options = {}) {
   var brand = createEl(doc, "div", "pfr-brand", "posfie reader");
   var title = createEl(doc, "div", "pfr-title", options.title || "posfie reader");
   var progress = createEl(doc, "div", "pfr-progress", options.progressText || "");
+  var modeToggle = createEl(doc, "button", "pfr-mode-toggle", "実況一覧");
   var close = createEl(doc, "button", "pfr-close", "×");
+  modeToggle.type = "button";
+  modeToggle.setAttribute("aria-pressed", "false");
   close.type = "button";
   close.setAttribute("aria-label", "閉じる");
 
   header.appendChild(brand);
   header.appendChild(title);
   header.appendChild(progress);
+  header.appendChild(modeToggle);
   header.appendChild(close);
 
   var layout = createEl(doc, "main", "pfr-layout");
@@ -1001,6 +1086,13 @@ export function buildReaderOverlay(classified = null, options = {}) {
 
   var selectedCard = null;
   var currentResult = null;
+  var compact = false;
+  var currentView = null;
+
+  function syncCompactState() {
+    modeToggle.setAttribute("aria-pressed", compact ? "true" : "false");
+    right.classList.toggle("is-compact", compact);
+  }
 
   function setSelected(card) {
     if (selectedCard) selectedCard.classList.remove("is-selected");
@@ -1014,6 +1106,12 @@ export function buildReaderOverlay(classified = null, options = {}) {
   }
 
   function renderJikkyou(titleText, posts, bodyPost) {
+    currentView = {
+      type: "jikkyou",
+      titleText,
+      posts,
+      bodyPost,
+    };
     clearElement(right);
 
     var head = createEl(doc, "div", "pfr-jikkyou-head", titleText);
@@ -1034,12 +1132,13 @@ export function buildReaderOverlay(classified = null, options = {}) {
     }
 
     posts.forEach(function (post) {
-      right.appendChild(createJikkyouCard(doc, post));
+      right.appendChild(compact ? createJikkyouRow(doc, post) : createJikkyouCard(doc, post));
     });
     right.scrollTop = 0;
   }
 
   function showPlaceholder() {
+    currentView = { type: "placeholder" };
     clearElement(right);
     right.appendChild(
       createEl(
@@ -1049,6 +1148,25 @@ export function buildReaderOverlay(classified = null, options = {}) {
         "左の本文の「実況を表示」を押すと、その区間の実況がここに並びます。"
       )
     );
+  }
+
+  function renderErrorView(message) {
+    clearElement(left);
+    clearElement(right);
+    left.appendChild(createEl(doc, "div", "pfr-error", message));
+    right.appendChild(createEl(doc, "div", "pfr-error", message));
+  }
+
+  function rerenderCurrentView() {
+    if (currentView?.type === "jikkyou") {
+      renderJikkyou(currentView.titleText, currentView.posts, currentView.bodyPost);
+      return;
+    }
+    if (currentView?.type === "error") {
+      renderErrorView(currentView.message);
+      return;
+    }
+    showPlaceholder();
   }
 
   function selectSection(section, card) {
@@ -1115,10 +1233,8 @@ export function buildReaderOverlay(classified = null, options = {}) {
   }
 
   function showError(message) {
-    clearElement(left);
-    clearElement(right);
-    left.appendChild(createEl(doc, "div", "pfr-error", message));
-    right.appendChild(createEl(doc, "div", "pfr-error", message));
+    currentView = { type: "error", message };
+    renderErrorView(message);
   }
 
   function closeOverlay() {
@@ -1133,7 +1249,13 @@ export function buildReaderOverlay(classified = null, options = {}) {
   }
 
   close.addEventListener("click", closeOverlay);
+  modeToggle.addEventListener("click", function () {
+    compact = !compact;
+    syncCompactState();
+    rerenderCurrentView();
+  });
 
+  syncCompactState();
   render(classified);
 
   return {
@@ -1142,6 +1264,7 @@ export function buildReaderOverlay(classified = null, options = {}) {
     setProgress,
     showError,
     selectSection,
+    selectPre,
     close: closeOverlay,
     destroy: function () {
       overlay.remove();

@@ -11,15 +11,11 @@
   // src/core.js
   var BODY_USERS = Object.freeze([
     "NJSLYR",
-    // ニンジャスレイヤー
     "dhtls",
-    // トレイス・オブ・ダークニンジャ 等
     "bot_FFS",
-    // Frozen Feathers of Steel
     "bot2_FFS",
     "ex_FFS",
     "tsbsrion"
-    // 徳パンク
   ]);
   var BODY_USER_PRESETS = Object.freeze({
     default: BODY_USERS,
@@ -583,6 +579,21 @@
   line-height: 1;
   cursor: pointer;
 }
+.pfr-mode-toggle {
+  flex: 0 0 auto;
+  padding: 7px 10px;
+  border: 1px solid #c8cbd1;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #202124;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pfr-mode-toggle[aria-pressed="true"] {
+  background: #202124;
+  border-color: #202124;
+  color: #ffec99;
+}
 .pfr-layout {
   flex: 1 1 auto;
   min-height: 0;
@@ -625,6 +636,7 @@
 .pfr-body-card:focus,
 .pfr-pre-card:focus,
 .pfr-show-jikkyou:focus,
+.pfr-mode-toggle:focus,
 .pfr-close:focus {
   outline: 2px solid #0f766e;
   outline-offset: 2px;
@@ -713,6 +725,28 @@ a.pfr-time:hover {
   border: 1px solid #e2e2e6;
   border-radius: 6px;
   background: #ffffff;
+}
+.pfr-jikkyou-row {
+  display: block;
+  margin: 0;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  line-height: 1.5;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-decoration: none;
+}
+a.pfr-jikkyou-row {
+  cursor: pointer;
+}
+a.pfr-jikkyou-row:hover {
+  background: #eef0f2;
+}
+.pfr-hashtag {
+  color: #a9afb8;
 }
 .pfr-empty,
 .pfr-loading,
@@ -821,6 +855,39 @@ a.pfr-time:hover {
     card.appendChild(createSourceActions(doc, post));
     return card;
   }
+  function plainJikkyouRowText(post) {
+    return (post.text || "").replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\n/g, " ");
+  }
+  var HASHTAG_RE = /[#＃][0-9A-Za-z_０-９Ａ-Ｚａ-ｚぁ-ゖァ-ヺー々一-鿿]+/g;
+  function appendJikkyouRowText(row, text) {
+    var doc = row.ownerDocument;
+    HASHTAG_RE.lastIndex = 0;
+    var lastIndex = 0;
+    var match;
+    while ((match = HASHTAG_RE.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        row.appendChild(doc.createTextNode(text.slice(lastIndex, match.index)));
+      }
+      var tag = createEl(doc, "span", "pfr-hashtag");
+      tag.textContent = match[0];
+      row.appendChild(tag);
+      lastIndex = match.index + match[0].length;
+    }
+    if (lastIndex < text.length) {
+      row.appendChild(doc.createTextNode(text.slice(lastIndex)));
+    }
+  }
+  function createJikkyouRow(doc, post) {
+    var safe = safeHref(post.url);
+    var row = createEl(doc, safe ? "a" : "div", "pfr-jikkyou-row");
+    if (safe) {
+      row.href = safe;
+      row.target = "_blank";
+      row.rel = "noopener noreferrer";
+    }
+    appendJikkyouRowText(row, plainJikkyouRowText(post));
+    return row;
+  }
   function createBodyCard(doc, section, onSelect) {
     var post = section.body;
     var card = createEl(doc, "article", "pfr-body-card");
@@ -869,12 +936,16 @@ a.pfr-time:hover {
     var brand = createEl(doc, "div", "pfr-brand", "posfie reader");
     var title = createEl(doc, "div", "pfr-title", options.title || "posfie reader");
     var progress = createEl(doc, "div", "pfr-progress", options.progressText || "");
+    var modeToggle = createEl(doc, "button", "pfr-mode-toggle", "\u5B9F\u6CC1\u4E00\u89A7");
     var close = createEl(doc, "button", "pfr-close", "\xD7");
+    modeToggle.type = "button";
+    modeToggle.setAttribute("aria-pressed", "false");
     close.type = "button";
     close.setAttribute("aria-label", "\u9589\u3058\u308B");
     header.appendChild(brand);
     header.appendChild(title);
     header.appendChild(progress);
+    header.appendChild(modeToggle);
     header.appendChild(close);
     var layout = createEl(doc, "main", "pfr-layout");
     var left = createEl(doc, "section", "pfr-left");
@@ -885,6 +956,12 @@ a.pfr-time:hover {
     overlay.appendChild(layout);
     var selectedCard = null;
     var currentResult = null;
+    var compact = false;
+    var currentView = null;
+    function syncCompactState() {
+      modeToggle.setAttribute("aria-pressed", compact ? "true" : "false");
+      right.classList.toggle("is-compact", compact);
+    }
     function setSelected(card) {
       if (selectedCard) selectedCard.classList.remove("is-selected");
       selectedCard = card;
@@ -895,6 +972,12 @@ a.pfr-time:hover {
       progress.classList.toggle("is-warning", Boolean(hasWarning));
     }
     function renderJikkyou(titleText, posts, bodyPost) {
+      currentView = {
+        type: "jikkyou",
+        titleText,
+        posts,
+        bodyPost
+      };
       clearElement(right);
       var head = createEl(doc, "div", "pfr-jikkyou-head", titleText);
       right.appendChild(head);
@@ -910,11 +993,12 @@ a.pfr-time:hover {
         return;
       }
       posts.forEach(function(post) {
-        right.appendChild(createJikkyouCard(doc, post));
+        right.appendChild(compact ? createJikkyouRow(doc, post) : createJikkyouCard(doc, post));
       });
       right.scrollTop = 0;
     }
     function showPlaceholder() {
+      currentView = { type: "placeholder" };
       clearElement(right);
       right.appendChild(
         createEl(
@@ -924,6 +1008,23 @@ a.pfr-time:hover {
           "\u5DE6\u306E\u672C\u6587\u306E\u300C\u5B9F\u6CC1\u3092\u8868\u793A\u300D\u3092\u62BC\u3059\u3068\u3001\u305D\u306E\u533A\u9593\u306E\u5B9F\u6CC1\u304C\u3053\u3053\u306B\u4E26\u3073\u307E\u3059\u3002"
         )
       );
+    }
+    function renderErrorView(message) {
+      clearElement(left);
+      clearElement(right);
+      left.appendChild(createEl(doc, "div", "pfr-error", message));
+      right.appendChild(createEl(doc, "div", "pfr-error", message));
+    }
+    function rerenderCurrentView() {
+      if (currentView?.type === "jikkyou") {
+        renderJikkyou(currentView.titleText, currentView.posts, currentView.bodyPost);
+        return;
+      }
+      if (currentView?.type === "error") {
+        renderErrorView(currentView.message);
+        return;
+      }
+      showPlaceholder();
     }
     function selectSection(section, card) {
       setSelected(card);
@@ -980,10 +1081,8 @@ a.pfr-time:hover {
       showPlaceholder();
     }
     function showError(message) {
-      clearElement(left);
-      clearElement(right);
-      left.appendChild(createEl(doc, "div", "pfr-error", message));
-      right.appendChild(createEl(doc, "div", "pfr-error", message));
+      currentView = { type: "error", message };
+      renderErrorView(message);
     }
     function closeOverlay() {
       if (typeof options.onClose === "function") {
@@ -995,6 +1094,12 @@ a.pfr-time:hover {
       overlay.remove();
     }
     close.addEventListener("click", closeOverlay);
+    modeToggle.addEventListener("click", function() {
+      compact = !compact;
+      syncCompactState();
+      rerenderCurrentView();
+    });
+    syncCompactState();
     render(classified);
     return {
       overlay,
@@ -1002,6 +1107,7 @@ a.pfr-time:hover {
       setProgress,
       showError,
       selectSection,
+      selectPre,
       close: closeOverlay,
       destroy: function() {
         overlay.remove();
